@@ -1,0 +1,6 @@
+{
+  "name": "Monopoly Tabletop",
+  "description": "Offline-ready local Monopoly board game with full Undo/Forward history, pass-and-play, CPU opponents, auctions, trading, and GitHub Pages deployment support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
