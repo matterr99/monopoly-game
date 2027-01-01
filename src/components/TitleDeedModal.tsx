@@ -1,4 +1,4 @@
-import React from 'react';
+import React, {useEffect} from 'react';
 import {Building2, Home, X} from 'lucide-react';
 import {COLOR_GROUP_META} from '../game/boardData';
 import {
@@ -25,6 +25,7 @@ interface TitleDeedModalProps {
   state: GameState;
   spaceId: number | null;
   lang: Language;
+  isAnimating: boolean;
   onClose: () => void;
   onBuild: (spaceId: number) => void;
   onSellBuilding: (playerId: string, spaceId: number) => void;
@@ -36,12 +37,22 @@ export const TitleDeedModal: React.FC<TitleDeedModalProps> = ({
   state,
   spaceId,
   lang,
+  isAnimating,
   onClose,
   onBuild,
   onSellBuilding,
   onMortgage,
   onUnmortgage,
 }) => {
+  useEffect(() => {
+    if (spaceId === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [spaceId, onClose]);
+
   if (spaceId === null) return null;
   const space = getLocalizedSpace(spaceId, lang);
   if (!space) return null;
@@ -57,7 +68,7 @@ export const TitleDeedModal: React.FC<TitleDeedModalProps> = ({
       : getCurrentPlayer(state).id;
   const actingPlayer = getPlayerById(state, actingPlayerId);
   const canControl = Boolean(
-    owner && actingPlayer && !actingPlayer.isBot && owner.id === actingPlayer.id
+    !isAnimating && owner && actingPlayer && !actingPlayer.isBot && owner.id === actingPlayer.id
   );
 
   const buildCheck = canBuildOnSpace(state, actingPlayerId, spaceId);
@@ -71,6 +82,9 @@ export const TitleDeedModal: React.FC<TitleDeedModalProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={space.name}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4"
       onClick={onClose}
     >

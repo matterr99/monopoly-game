@@ -1,9 +1,10 @@
-import React from 'react';
+import React, {useEffect, useState} from 'react';
 import {getUIStrings, type Language} from '../game/i18n';
 
 interface DicePairProps {
   dice: [number, number] | null;
   rollKey: number;
+  isRolling: boolean;
   lang: Language;
 }
 
@@ -41,12 +42,22 @@ const PIP_POSITIONS: Record<number, Array<[number, number]>> = {
   ],
 };
 
-const SingleDie: React.FC<{value: number}> = ({value}) => {
+const SingleDie: React.FC<{
+  value: number;
+  rolling: boolean;
+  variant: 'left' | 'right';
+}> = ({value, rolling, variant}) => {
   const pips = PIP_POSITIONS[value] ?? PIP_POSITIONS[1];
+  const animClass = rolling
+    ? variant === 'left'
+      ? 'animate-dice-tumble-a'
+      : 'animate-dice-tumble-b'
+    : 'animate-dice-settle';
+
   return (
     <svg
       viewBox="0 0 100 100"
-      className="w-11 h-11 sm:w-12 sm:h-12 drop-shadow-sm select-none"
+      className={`w-11 h-11 sm:w-12 sm:h-12 drop-shadow-sm select-none will-change-transform ${animClass}`}
       aria-label={`${value}`}
     >
       <rect
@@ -82,26 +93,59 @@ const SingleDie: React.FC<{value: number}> = ({value}) => {
   );
 };
 
-export const DicePair: React.FC<DicePairProps> = ({dice, rollKey, lang}) => {
-  const [d1, d2] = dice ?? [1, 6];
-  const isDoubles = dice !== null && d1 === d2;
+export const DicePair: React.FC<DicePairProps> = ({dice, rollKey, isRolling, lang}) => {
+  const [displayFaces, setDisplayFaces] = useState<[number, number]>(dice ?? [1, 6]);
   const t = getUIStrings(lang);
+
+  useEffect(() => {
+    if (!isRolling) {
+      setDisplayFaces(dice ?? [1, 6]);
+      return;
+    }
+
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) {
+      setDisplayFaces(dice ?? [1, 6]);
+      return;
+    }
+
+    // Rapidly tumble intermediate faces while rolling
+    const interval = window.setInterval(() => {
+      setDisplayFaces([
+        Math.floor(Math.random() * 6) + 1,
+        Math.floor(Math.random() * 6) + 1,
+      ]);
+    }, 65);
+
+    return () => window.clearInterval(interval);
+  }, [isRolling, dice, rollKey]);
+
+  const [d1, d2] = isRolling ? displayFaces : (dice ?? [1, 6]);
+  const isDoubles = !isRolling && dice !== null && dice[0] === dice[1];
 
   return (
     <div className="flex flex-col items-center gap-1 select-none">
       <div
-        key={rollKey}
-        className={`flex items-center gap-2.5 ${dice ? 'animate-dice-pop' : 'opacity-65'}`}
+        key={`${rollKey}-${isRolling ? 'r' : 's'}`}
+        className={`flex items-center gap-2.5 ${dice || isRolling ? '' : 'opacity-55'}`}
       >
-        <SingleDie value={d1} />
-        <SingleDie value={d2} />
+        <SingleDie value={d1} rolling={isRolling} variant="left" />
+        <SingleDie value={d2} rolling={isRolling} variant="right" />
       </div>
-      {dice && (
-        <div className="text-xs font-medium text-[#13261E]/80 font-num">
-          {t.totalLabel} {d1 + d2}
-          {isDoubles ? ` · ${t.doublesLabel}` : ''}
-        </div>
-      )}
+      <div className="text-xs font-medium text-[#13261E]/80 font-num min-h-[16px]">
+        {isRolling ? (
+          <span>{t.rollingDice}</span>
+        ) : dice ? (
+          <span>
+            {t.totalLabel} {dice[0] + dice[1]}
+            {isDoubles ? ` · ${t.doublesLabel}` : ''}
+          </span>
+        ) : (
+          <span className="text-[#13261E]/55">{t.readyToRoll}</span>
+        )}
+      </div>
     </div>
   );
 };

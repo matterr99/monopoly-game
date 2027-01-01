@@ -670,3 +670,57 @@ export function getSpaceGridCoords(spaceId: number): {row: number; col: number; 
   if (spaceId === 30) return {row: 1, col: 11, side: 'corner'};
   return {row: 1 + (spaceId - 30), col: 11, side: 'right'};
 }
+
+/**
+ * Computes exact (x%, y%) center of a space on the 1.48fr / 9x1fr / 1.48fr board grid.
+ * Used by the GPU-composited floating piece overlay layer.
+ */
+export function getSpaceCenterPercent(
+  spaceId: number,
+  inJail = false
+): {x: number; y: number} {
+  const TOTAL_FR = 11.96; // 1.48 + 9 + 1.48
+  const trackCenter = (index1Based: number): number => {
+    if (index1Based === 1) return 0.74;
+    if (index1Based === 11) return 11.22;
+    return 1.48 + (index1Based - 2) + 0.5;
+  };
+
+  const coords = getSpaceGridCoords(spaceId);
+  let x = (trackCenter(coords.col) / TOTAL_FR) * 100;
+  let y = (trackCenter(coords.row) / TOTAL_FR) * 100;
+
+  // Separate "In Jail" inner cell from "Just Visiting" outer edge on corner 10
+  if (spaceId === 10) {
+    if (inJail) {
+      x += 1.75;
+      y -= 1.4;
+    } else {
+      x -= 2.1;
+      y += 2.2;
+    }
+  }
+
+  return {x, y};
+}
+
+/**
+ * Returns the ordered sequence of intermediate + destination space IDs for step-by-step piece animation.
+ */
+export function getMovementPath(from: number, to: number, sentToJail: boolean): number[] {
+  if (from === to) return [];
+  if (sentToJail && to === 10) return [10];
+
+  // Handle "Go Back 3 Spaces" Chance card cleanly
+  if ((from - 3 + 40) % 40 === to) {
+    return [(from - 1 + 40) % 40, (from - 2 + 40) % 40, to];
+  }
+
+  const steps: number[] = [];
+  let cursor = from;
+  for (let guard = 0; guard < 40 && cursor !== to; guard++) {
+    cursor = (cursor + 1) % 40;
+    steps.push(cursor);
+  }
+  return steps;
+}

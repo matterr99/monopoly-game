@@ -1,4 +1,4 @@
-import React, {useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {ArrowLeftRight, X} from 'lucide-react';
 import {COLOR_GROUP_META} from '../game/boardData';
 import {
@@ -47,6 +47,15 @@ export const TradeModal: React.FC<TradeModalProps> = ({
   const [offerJailCards, setOfferJailCards] = useState(0);
   const [requestJailCards, setRequestJailCards] = useState(0);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, onClose]);
+
   if (!isOpen || partners.length === 0) return null;
 
   const activePartner = partners.find((p) => p.id === partnerId) ?? partners[0];
@@ -80,6 +89,9 @@ export const TradeModal: React.FC<TradeModalProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t.proposeTrade}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4"
       onClick={onClose}
     >
@@ -148,10 +160,11 @@ export const TradeModal: React.FC<TradeModalProps> = ({
                   min={0}
                   max={currentPlayer.cash}
                   step={10}
-                  value={offerCash}
+                  placeholder="0"
+                  value={offerCash === 0 ? '' : offerCash}
                   onChange={(e) =>
                     setOfferCash(
-                      Math.max(0, Math.min(currentPlayer.cash, Number(e.target.value) || 0))
+                      Math.max(0, Math.min(currentPlayer.cash, Math.trunc(Number(e.target.value) || 0)))
                     )
                   }
                   className="w-full min-h-[44px] rounded-md border border-[#13261E]/25 bg-white px-3 py-2 text-sm font-num"
@@ -262,10 +275,11 @@ export const TradeModal: React.FC<TradeModalProps> = ({
                   min={0}
                   max={activePartner.cash}
                   step={10}
-                  value={requestCash}
+                  placeholder="0"
+                  value={requestCash === 0 ? '' : requestCash}
                   onChange={(e) =>
                     setRequestCash(
-                      Math.max(0, Math.min(activePartner.cash, Number(e.target.value) || 0))
+                      Math.max(0, Math.min(activePartner.cash, Math.trunc(Number(e.target.value) || 0)))
                     )
                   }
                   className="w-full min-h-[44px] rounded-md border border-[#13261E]/25 bg-white px-3 py-2 text-sm font-num"

@@ -14,7 +14,12 @@ import {
   Trophy,
   Zap,
 } from 'lucide-react';
-import {BOARD_SPACES, COLOR_GROUP_META, getSpaceGridCoords} from '../game/boardData';
+import {
+  BOARD_SPACES,
+  COLOR_GROUP_META,
+  getSpaceCenterPercent,
+  getSpaceGridCoords,
+} from '../game/boardData';
 import {
   getCurrentPlayer,
   getPlayerById,
@@ -35,6 +40,11 @@ import {TokenIcon} from './TokenIcon';
 interface MonopolyBoardProps {
   state: GameState;
   rollKey: number;
+  isDiceRolling: boolean;
+  visualPositions: Record<string, number>;
+  movingPlayerId: string | null;
+  hopTick: number;
+  trailSpaceIds: number[];
   lang: Language;
   isBotTurn: boolean;
   botPaused: boolean;
@@ -57,6 +67,15 @@ interface MonopolyBoardProps {
   onStepForward: () => void;
   onPlayAgain: () => void;
 }
+
+const CLUSTER_OFFSETS: Array<[number, number]> = [
+  [-1.4, -1.2],
+  [1.4, -1.2],
+  [-1.4, 1.3],
+  [1.4, 1.3],
+  [0, -1.9],
+  [0, 1.9],
+];
 
 function renderBuildings(houses: number, vertical: boolean) {
   if (houses <= 0) return null;
@@ -104,6 +123,11 @@ function renderTileIcon(space: SpaceDef) {
 export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
   state,
   rollKey,
+  isDiceRolling,
+  visualPositions,
+  movingPlayerId,
+  hopTick,
+  trailSpaceIds,
   lang,
   isBotTurn,
   botPaused,
@@ -130,13 +154,20 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
   const currentPlayer = getCurrentPlayer(state);
   const activePlayers = state.players.filter((p) => !p.bankrupt);
   const localizedBanner = localizeDynamicText(state.lastBanner, lang);
-  const currentSpace = getLocalizedSpace(currentPlayer.position, lang);
+  const currentVisualPos = visualPositions[currentPlayer.id] ?? currentPlayer.position;
+  const currentSpace = getLocalizedSpace(currentVisualPos, lang);
+  const isAnimating = isDiceRolling || movingPlayerId !== null;
+  const trailSet = new Set(trailSpaceIds);
 
-  const playersBySpace = new Map<number, PlayerState[]>();
-  for (const player of activePlayers) {
-    const list = playersBySpace.get(player.position) ?? [];
-    list.push(player);
-    playersBySpace.set(player.position, list);
+  // Group active players by visual slot so pieces on the same space never stack blindly
+  const slotGroups = new Map<string, PlayerState[]>();
+  for (const p of activePlayers) {
+    const vPos = visualPositions[p.id] ?? p.position;
+    const isJailedVisual = vPos === 10 && p.inJail && movingPlayerId !== p.id;
+    const key = `${vPos}_${isJailedVisual ? 'jail' : 'norm'}`;
+    const list = slotGroups.get(key) ?? [];
+    list.push(p);
+    slotGroups.set(key, list);
   }
 
   const renderSpace = (rawSpace: SpaceDef) => {
@@ -145,25 +176,22 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
     const prop = state.properties[space.id];
     const owner = prop?.ownerId ? getPlayerById(state, prop.ownerId) : null;
     const groupMeta = space.group ? COLOR_GROUP_META[space.group] : null;
-    const occupying = playersBySpace.get(space.id) ?? [];
-    const isCurrentPos = !currentPlayer.bankrupt && currentPlayer.position === space.id;
-    const isPendingBuy = state.pendingPurchaseSpaceId === space.id;
-    const isAuctionTarget = state.auction?.spaceId === space.id;
+    const isCurrentPos = !currentPlayer.bankrupt && currentVisualPos === space.id;
+    const isPendingBuy = !isAnimating && state.pendingPurchaseSpaceId === space.id;
+    const isAuctionTarget = !isAnimating && state.auction?.spaceId === space.id;
+    const isTrail = trailSet.has(space.id);
 
     // Corner spaces
     if (coords.side === 'corner') {
-      const jailedPlayers = space.id === 10 ? occupying.filter((p) => p.inJail) : [];
-      const visitingPlayers = space.id === 10 ? occupying.filter((p) => !p.inJail) : occupying;
-
       return (
         <button
           key={space.id}
           type="button"
           onClick={() => onSelectSpace(space.id)}
           style={{gridRow: coords.row, gridColumn: coords.col}}
-          className={`relative flex flex-col items-center justify-between p-1.5 bg-[#FAFBF7] border border-[#13261E]/35 text-center transition-colors hover:bg-[#F1F6EE] active:bg-[#E4EFE0] focus-visible:outline-2 focus-visible:outline-[#C9963B] cursor-pointer select-none overflow-hidden ${
-            isCurrentPos ? 'ring-2 ring-inset ring-[#C9963B] z-10' : ''
-          }`}
+          className={`relative flex flex-col items-center justify-between p-1.5 border border-[#13261E]/35 text-center transition-colors hover:bg-[#F1F6EE] active:bg-[#E4EFE0] focus-visible:outline-2 focus-visible:outline-[#C9963B] cursor-pointer select-none overflow-hidden ${
+            isTrail ? 'bg-[#FBF0D1]' : 'bg-[#FAFBF7]'
+          } ${isCurrentPos ? 'ring-2 ring-inset ring-[#C9963B] z-10' : ''}`}
         >
           {space.id === 0 && (
             <>
@@ -180,23 +208,10 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
           {space.id === 10 && (
             <div className="w-full h-full flex flex-col justify-between">
               <div className="flex justify-end">
-                <div className="w-[70%] aspect-square bg-[#E07A1F]/20 border border-[#13261E]/40 rounded-[2px] flex flex-col items-center justify-center p-0.5">
+                <div className="w-[68%] aspect-square bg-[#E07A1F]/20 border border-[#13261E]/40 rounded-[2px] flex flex-col items-center justify-center p-0.5">
                   <span className="text-[7px] sm:text-[8px] font-bold text-[#13261E] leading-none">
                     {t.inJailShort}
                   </span>
-                  {jailedPlayers.length > 0 && (
-                    <div className="flex flex-wrap items-center justify-center gap-0.5 mt-0.5">
-                      {jailedPlayers.map((p) => (
-                        <TokenIcon
-                          key={p.id}
-                          token={p.token}
-                          color={p.color}
-                          size="xs"
-                          title={`${p.name} (${t.inJail})`}
-                        />
-                      ))}
-                    </div>
-                  )}
                 </div>
               </div>
               <span className="text-[7px] sm:text-[8px] font-semibold text-[#13261E]/75 leading-none text-left">
@@ -230,14 +245,6 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
               </span>
             </>
           )}
-
-          {visitingPlayers.length > 0 && (
-            <div className="absolute bottom-1 left-1 flex flex-wrap gap-0.5 max-w-full z-20 pointer-events-none">
-              {visitingPlayers.map((p) => (
-                <TokenIcon key={p.id} token={p.token} color={p.color} size="xs" title={p.name} />
-              ))}
-            </div>
-          )}
         </button>
       );
     }
@@ -266,18 +273,18 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
 
     const bodyEl = (
       <div className="flex-1 min-w-0 min-h-0 flex flex-col items-center justify-between p-0.5 sm:p-1 text-center relative">
-        <span className="text-[8px] sm:text-[9px] font-semibold text-[#13261E] leading-[1.1] line-clamp-2 w-full">
+        <span className="text-[7.5px] sm:text-[9px] font-semibold text-[#13261E] leading-[1.1] line-clamp-2 w-full">
           {space.shortName}
         </span>
 
         {!showBand && renderTileIcon(space)}
 
         {space.price ? (
-          <span className="text-[8px] sm:text-[9px] font-num font-semibold text-[#13261E]/80 leading-none">
+          <span className="text-[7.5px] sm:text-[9px] font-num font-semibold text-[#13261E]/80 leading-none">
             ${space.price}
           </span>
         ) : space.taxAmount ? (
-          <span className="text-[8px] sm:text-[9px] font-num font-semibold text-[#B91C1C] leading-none">
+          <span className="text-[7.5px] sm:text-[9px] font-num font-semibold text-[#B91C1C] leading-none">
             -${space.taxAmount}
           </span>
         ) : (
@@ -310,9 +317,15 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
         type="button"
         onClick={() => onSelectSpace(space.id)}
         style={{gridRow: coords.row, gridColumn: coords.col}}
-        className={`relative flex ${flexDirection} bg-[#FAFBF7] border border-[#13261E]/30 transition-colors hover:bg-[#F0F5EC] active:bg-[#E4EFE0] focus-visible:outline-2 focus-visible:outline-[#C9963B] cursor-pointer select-none overflow-hidden ${
+        className={`relative flex ${flexDirection} border border-[#13261E]/30 transition-colors hover:bg-[#F0F5EC] active:bg-[#E4EFE0] focus-visible:outline-2 focus-visible:outline-[#C9963B] cursor-pointer select-none overflow-hidden ${
+          isTrail
+            ? 'bg-[#FBF0D1]'
+            : isCurrentPos || isPendingBuy || isAuctionTarget
+              ? 'bg-[#FFFDF5]'
+              : 'bg-[#FAFBF7]'
+        } ${
           isCurrentPos || isPendingBuy || isAuctionTarget
-            ? 'ring-2 ring-inset ring-[#C9963B] z-10 bg-[#FFFDF5]'
+            ? 'ring-2 ring-inset ring-[#C9963B] z-10'
             : ''
         }`}
       >
@@ -335,21 +348,118 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
             style={{backgroundColor: owner.color}}
           />
         )}
-
-        {/* Tokens on tile */}
-        {occupying.length > 0 && (
-          <div className="absolute inset-0 flex flex-wrap items-center justify-center gap-0.5 p-0.5 pointer-events-none z-20">
-            {occupying.map((p) => (
-              <TokenIcon key={p.id} token={p.token} color={p.color} size="xs" title={p.name} />
-            ))}
-          </div>
-        )}
       </button>
     );
   };
 
-  // Render center action stage controls with 44px–48px touch targets
+  // Render floating GPU-animated pieces layer
+  const renderAnimatedPiecesOverlay = () => {
+    return (
+      <div className="absolute inset-0 pointer-events-none z-30 overflow-hidden">
+        {activePlayers.map((player) => {
+          const vPos = visualPositions[player.id] ?? player.position;
+          const isMoving = movingPlayerId === player.id;
+          const isCurrent = player.id === currentPlayer.id && state.phase !== 'GAME_OVER';
+          const isJailedVisual = vPos === 10 && player.inJail && !isMoving;
+          const center = getSpaceCenterPercent(vPos, isJailedVisual);
+
+          const key = `${vPos}_${isJailedVisual ? 'jail' : 'norm'}`;
+          const peers = slotGroups.get(key) ?? [player];
+          const peerIdx = peers.findIndex((p) => p.id === player.id);
+
+          let offsetX = 0;
+          let offsetY = 0;
+          if (peers.length > 1 && !isMoving) {
+            const pair = CLUSTER_OFFSETS[peerIdx % CLUSTER_OFFSETS.length];
+            offsetX = pair[0];
+            offsetY = pair[1];
+          }
+
+          const finalX = center.x + offsetX;
+          const finalY = center.y + offsetY;
+          const coords = getSpaceGridCoords(vPos);
+          const labelVerticalClass = coords.row === 1 ? 'top-full mt-1' : 'bottom-full mb-1';
+          const labelHorizontalClass =
+            coords.col === 1
+              ? 'left-0'
+              : coords.col === 11
+                ? 'right-0'
+                : 'left-1/2 -translate-x-1/2';
+
+          return (
+            <div
+              key={player.id}
+              className="absolute inset-0 pointer-events-none transition-transform duration-150 ease-out will-change-transform"
+              style={{
+                transform: `translate3d(${finalX}%, ${finalY}%, 0)`,
+                zIndex: isMoving ? 50 : isCurrent ? 40 : 20,
+              }}
+            >
+              <div className="-translate-x-1/2 -translate-y-1/2 relative inline-flex items-center justify-center">
+                {/* Floating name tag while moving so players easily track the hopping piece */}
+                {isMoving && (
+                  <span
+                    className={`absolute ${labelVerticalClass} ${labelHorizontalClass} px-1.5 py-0.5 rounded bg-[#13261E]/92 text-[#FAFBF7] text-[9px] font-semibold whitespace-nowrap shadow-md border border-[#C9963B]/70`}
+                  >
+                    {player.name}
+                  </span>
+                )}
+
+                <div
+                  key={isMoving ? `hop-${hopTick}` : 'idle'}
+                  className={`relative inline-flex items-center justify-center ${
+                    isMoving ? 'animate-piece-hop' : ''
+                  }`}
+                >
+                  {/* Active / moving piece brass halo ring */}
+                  {(isMoving || isCurrent) && (
+                    <span
+                      aria-hidden="true"
+                      className={`absolute -inset-1 rounded-full border-2 ${
+                        isMoving
+                          ? 'border-[#C9963B] animate-piece-halo'
+                          : 'border-[#C9963B]/70'
+                      }`}
+                    />
+                  )}
+                  <TokenIcon
+                    token={player.token}
+                    color={player.color}
+                    size={isMoving || isCurrent ? 'md' : 'sm'}
+                    title={player.name}
+                  />
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  // Render center action stage controls
   const renderCenterActionArea = () => {
+    // While dice are tumbling or a player piece is hopping across the board, keep focus on movement!
+    if (isAnimating) {
+      const mover = movingPlayerId ? getPlayerById(state, movingPlayerId) : currentPlayer;
+      const stepSpace = mover
+        ? getLocalizedSpace(visualPositions[mover.id] ?? mover.position, lang)
+        : currentSpace;
+
+      return (
+        <div className="w-full max-w-md bg-[#FAFBF7]/95 border border-[#C9963B] rounded-lg p-3.5 sm:p-4 shadow-sm text-center">
+          <div className="flex items-center justify-center gap-2 text-sm font-semibold text-[#13261E]">
+            {mover && <TokenIcon token={mover.token} color={mover.color} size="sm" />}
+            <span>
+              {isDiceRolling
+                ? t.playerRollingDice(mover?.name ?? '')
+                : t.playerMovingThrough(mover?.name ?? '', stepSpace.name)}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
     if (state.phase === 'GAME_OVER') {
       const winner = state.winnerId ? getPlayerById(state, state.winnerId) : null;
       return (
@@ -560,7 +670,7 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
           </div>
 
           <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-            {[minBid, minBid + 40, minBid + 90].map((amt) => (
+            {[minBid, minBid + 20, minBid + 50].map((amt) => (
               <button
                 key={amt}
                 type="button"
@@ -748,7 +858,7 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
 
   return (
     <div className="w-full aspect-square max-w-[min(760px,96vw)] lg:max-w-[min(860px,calc(100dvh-96px))] mx-auto rounded-lg bg-[#13261E] p-1.5 sm:p-2 shadow-2xl border border-[#C9963B]/45">
-      <div className="w-full h-full monopoly-board-grid bg-[#E5EFE0] rounded-[4px] overflow-hidden">
+      <div className="relative w-full h-full monopoly-board-grid bg-[#E5EFE0] rounded-[4px] overflow-hidden">
         {BOARD_SPACES.map(renderSpace)}
 
         {/* Center 9x9 Interior */}
@@ -764,12 +874,12 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
             </div>
 
             <div className="mx-auto text-center">
-              <div className="inline-block px-4 sm:px-6 py-1 sm:py-1.5 bg-[#B91C1C] border-2 border-[#13261E] shadow-sm -rotate-2">
-                <span className="font-display text-sm sm:text-xl font-bold tracking-[0.16em] text-[#FAFBF7]">
+              <div className="inline-block px-3 sm:px-6 py-0.5 sm:py-1.5 bg-[#B91C1C] border-2 border-[#13261E] shadow-sm -rotate-2">
+                <span className="font-display text-xs sm:text-xl font-bold tracking-[0.16em] text-[#FAFBF7]">
                   MONOPOLY
                 </span>
               </div>
-              <div className="mt-1.5 flex items-center justify-center gap-2 text-[11px] text-[#13261E]/70 font-num">
+              <div className="mt-1 sm:mt-1.5 flex items-center justify-center gap-2 text-[10px] sm:text-[11px] text-[#13261E]/70 font-num">
                 <span>
                   {t.turnLabel} {state.turnNumber}
                 </span>
@@ -792,7 +902,7 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
 
           {/* Center Focal Turn & Dice Stage */}
           <div className="w-full flex flex-col items-center justify-center gap-2 sm:gap-3 my-auto py-1">
-            <div className="flex items-center gap-2.5 text-sm font-semibold text-[#13261E]">
+            <div className="flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-[#13261E]">
               <TokenIcon
                 token={currentPlayer.token}
                 color={currentPlayer.color}
@@ -803,13 +913,18 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
                   {currentPlayer.name}
                   {currentPlayer.isBot ? ` · ${t.cpu}` : ''}
                 </div>
-                <div className="text-xs font-num text-[#13261E]/75">
+                <div className="text-[11px] sm:text-xs font-num text-[#13261E]/75">
                   ${currentPlayer.cash.toLocaleString()} · {currentSpace.name}
                 </div>
               </div>
             </div>
 
-            <DicePair dice={state.lastDice} rollKey={rollKey} lang={lang} />
+            <DicePair
+              dice={state.lastDice}
+              rollKey={rollKey}
+              isRolling={isDiceRolling}
+              lang={lang}
+            />
 
             {renderCenterActionArea()}
           </div>
@@ -819,6 +934,9 @@ export const MonopolyBoard: React.FC<MonopolyBoardProps> = ({
             {t.tapSpaceHint}
           </div>
         </div>
+
+        {/* GPU-composited animated floating pieces overlay */}
+        {renderAnimatedPiecesOverlay()}
       </div>
     </div>
   );

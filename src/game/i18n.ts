@@ -270,6 +270,10 @@ export interface UIStrings {
   tapSpaceHint: string;
   totalLabel: string;
   doublesLabel: string;
+  rollingDice: string;
+  readyToRoll: string;
+  playerRollingDice: (name: string) => string;
+  playerMovingThrough: (name: string, space: string) => string;
   winsExcl: string;
   matchComplete: string;
   cashLabel: string;
@@ -409,6 +413,7 @@ export interface UIStrings {
   toastExported: string;
   toastInvalidSave: string;
   toastLoaded: string;
+  toastRestored: string;
 }
 
 const EN_STRINGS: UIStrings = {
@@ -464,6 +469,10 @@ const EN_STRINGS: UIStrings = {
   tapSpaceHint: 'Tap any space on the board to inspect its Title Deed or manage buildings.',
   totalLabel: 'Total',
   doublesLabel: 'Doubles',
+  rollingDice: 'Rolling dice...',
+  readyToRoll: 'Ready to roll',
+  playerRollingDice: (name) => `${name} is rolling the dice...`,
+  playerMovingThrough: (name, space) => `${name} moving through ${space}`,
   winsExcl: 'Wins!',
   matchComplete: 'Match Complete',
   cashLabel: 'Cash',
@@ -614,6 +623,7 @@ const EN_STRINGS: UIStrings = {
   toastExported: 'Match save exported.',
   toastInvalidSave: 'Invalid Monopoly save file.',
   toastLoaded: 'Match save loaded.',
+  toastRestored: 'Saved match automatically restored.',
 };
 
 const ES_STRINGS: UIStrings = {
@@ -669,6 +679,10 @@ const ES_STRINGS: UIStrings = {
   tapSpaceHint: 'Toca cualquier casilla del tablero para ver su escritura o construir.',
   totalLabel: 'Total',
   doublesLabel: 'Dobles',
+  rollingDice: 'Tirando dados...',
+  readyToRoll: 'Listo para tirar',
+  playerRollingDice: (name) => `${name} está tirando los dados...`,
+  playerMovingThrough: (name, space) => `${name} avanza por ${space}`,
   winsExcl: '¡Gana!',
   matchComplete: 'Partida Terminada',
   cashLabel: 'Efectivo',
@@ -819,6 +833,7 @@ const ES_STRINGS: UIStrings = {
   toastExported: 'Partida exportada.',
   toastInvalidSave: 'Archivo de partida no válido.',
   toastLoaded: 'Partida cargada.',
+  toastRestored: 'Partida guardada restaurada automáticamente.',
 };
 
 export function getUIStrings(lang: Language): UIStrings {
@@ -877,6 +892,7 @@ export function translateEngineReason(reason: string | undefined, lang: Language
 const SPACE_NAME_REPLACEMENTS: Array<[string, string]> = (() => {
   const pairs: Array<[string, string]> = [];
   for (const space of BOARD_SPACES) {
+    if (space.id === 0) continue; // Handle standalone 'GO' via word-boundary regex so names like DIEGO/HUGO never corrupt
     const es = ES_SPACE_NAMES[space.id];
     if (!es) continue;
     if (space.name !== es.name) pairs.push([space.name, es.name]);
@@ -1025,6 +1041,8 @@ export function localizeDynamicText(text: string, lang: Language): string {
     [/^(.+?) sent a trade offer to (.+?)\.$/, '$1 envió una oferta de intercambio a $2.'],
     [/^(.+?) proposed trade to (.+)$/, '$1 propuso trato a $2'],
     [/^(.+?) accepted trade with (.+)$/, '$1 aceptó trato con $2'],
+    [/^(.+?) \+\$(\d+) \((.+)\)$/, '$1 +$$$2 ($3)'],
+    [/^(.+?) -\$(\d+) \((.+)\)$/, '$1 -$$$2 ($3)'],
     [/^Offer valued around \$(\d+) vs \$(\d+) requested\.$/, 'Oferta valorada en $$$1 frente a $$$2 pedidos.'],
     [/^Mandatory \$50 Jail fine \(3rd turn\)$/, 'Fianza obligatoria de $50 (3er turno)'],
     [/^Rent for (.+)$/, 'Alquiler de $1'],
@@ -1061,6 +1079,8 @@ export function localizeDynamicText(text: string, lang: Language): string {
       out = out.split(enName).join(esName);
     }
   }
+  // Standalone word-boundary replacement for 'GO' so player names like DIEGO or HUGO stay intact
+  out = out.replace(/(?<![A-Za-zÀ-ÿ])GO(?![A-Za-zÀ-ÿ])/g, 'SALIDA');
 
   return out;
 }

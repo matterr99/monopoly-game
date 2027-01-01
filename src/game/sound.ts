@@ -51,6 +51,9 @@ export function playGameSound(cue: SoundCue | undefined, enabled: boolean): void
       playTone(ctx, 310, 0.055, 0.05, 'square', 0.04);
       playTone(ctx, 420, 0.11, 0.07, 'triangle', 0.06);
       break;
+    case 'step':
+      playTone(ctx, 520, 0, 0.032, 'triangle', 0.045);
+      break;
     case 'buy':
       playTone(ctx, 523.25, 0, 0.09, 'triangle', 0.08);
       playTone(ctx, 659.25, 0.08, 0.14, 'triangle', 0.08);

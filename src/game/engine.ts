@@ -619,6 +619,7 @@ export function rollDiceAction(
         state,
         label: `${player.name} rolled ${d1}+${d2} (escaped Jail → ${BOARD_SPACES[player.position].shortName})`,
         sound,
+        rolledDice: true,
       };
     }
 
@@ -637,6 +638,7 @@ export function rollDiceAction(
         state,
         label: `${player.name} rolled ${d1}+${d2} (stayed in Jail)`,
         sound: 'jail',
+        rolledDice: true,
       };
     }
 
@@ -660,6 +662,7 @@ export function rollDiceAction(
         state,
         label: `${player.name} paid $50 Jail fine & moved ${total} to ${BOARD_SPACES[player.position].shortName}`,
         sound,
+        rolledDice: true,
       };
     }
 
@@ -678,6 +681,7 @@ export function rollDiceAction(
       state,
       label: `${player.name} owes $50 mandatory Jail fine`,
       sound: 'bankrupt',
+      rolledDice: true,
     };
   }
 
@@ -690,6 +694,7 @@ export function rollDiceAction(
         state,
         label: `${player.name} rolled 3rd doubles → Jail`,
         sound: 'jail',
+        rolledDice: true,
       };
     }
     state.consecutiveDoubles += 1;
@@ -711,6 +716,7 @@ export function rollDiceAction(
     state,
     label: `${player.name} rolled ${d1}+${d2} → ${BOARD_SPACES[player.position].shortName}`,
     sound,
+    rolledDice: true,
   };
 }
 
@@ -982,6 +988,7 @@ export function applyActiveCardAction(
       player.position = nextSpace;
       const prop = state.properties[nextSpace];
       let effectiveDiceTotal = diceTotal;
+      let didRollUtilityDice = false;
       if (card.effect.target === 'railroad') {
         state.specialRentMode = 'double_rr';
       } else {
@@ -989,6 +996,7 @@ export function applyActiveCardAction(
         if (prop.ownerId && prop.ownerId !== player.id && !prop.mortgaged) {
           const utilRoll = forcedUtilityDice ?? rollRandomDice();
           state.lastDice = utilRoll;
+          didRollUtilityDice = true;
           effectiveDiceTotal = utilRoll[0] + utilRoll[1];
           addLog(
             state,
@@ -999,7 +1007,12 @@ export function applyActiveCardAction(
       }
       addLog(state, `${player.name} advanced to ${BOARD_SPACES[nextSpace].name}.`, 'move');
       const sound = resolveLanding(state, effectiveDiceTotal);
-      return {state, label: `${player.name}: ${card.title}`, sound};
+      return {
+        state,
+        label: `${player.name}: ${card.title}`,
+        sound,
+        rolledDice: didRollUtilityDice || undefined,
+      };
     }
 
     case 'move_relative': {
@@ -1245,6 +1258,7 @@ function advanceTurnToNextPlayer(state: GameState): void {
   }
   state.currentPlayerIndex = nextIndex;
   state.turnNumber += 1;
+  state.lastDice = null;
   state.consecutiveDoubles = 0;
   state.extraRollPending = false;
   state.specialRentMode = 'normal';
@@ -1475,7 +1489,12 @@ export function validateTradeOffer(
   if (!from || !to || from.bankrupt || to.bankrupt || from.id === to.id) {
     return {ok: false, reason: 'Invalid trade players'};
   }
-  if (offer.offerCash < 0 || offer.requestCash < 0) {
+  if (
+    !Number.isInteger(offer.offerCash) ||
+    !Number.isInteger(offer.requestCash) ||
+    offer.offerCash < 0 ||
+    offer.requestCash < 0
+  ) {
     return {ok: false, reason: 'Cash amounts cannot be negative'};
   }
   if (offer.offerCash > from.cash) {
@@ -1484,11 +1503,25 @@ export function validateTradeOffer(
   if (offer.requestCash > to.cash) {
     return {ok: false, reason: `${to.name} does not have $${offer.requestCash}`};
   }
-  if (offer.offerJailCards > from.getOutOfJailCards.length) {
+  if (
+    !Number.isInteger(offer.offerJailCards) ||
+    offer.offerJailCards < 0 ||
+    offer.offerJailCards > from.getOutOfJailCards.length
+  ) {
     return {ok: false, reason: 'Not enough Jail Free cards offered'};
   }
-  if (offer.requestJailCards > to.getOutOfJailCards.length) {
+  if (
+    !Number.isInteger(offer.requestJailCards) ||
+    offer.requestJailCards < 0 ||
+    offer.requestJailCards > to.getOutOfJailCards.length
+  ) {
     return {ok: false, reason: 'Not enough Jail Free cards requested'};
+  }
+  if (
+    new Set(offer.offerProperties).size !== offer.offerProperties.length ||
+    new Set(offer.requestProperties).size !== offer.requestProperties.length
+  ) {
+    return {ok: false, reason: 'Invalid trade players'};
   }
   const nothingOffered =
     offer.offerCash === 0 && offer.offerProperties.length === 0 && offer.offerJailCards === 0;
@@ -1498,18 +1531,18 @@ export function validateTradeOffer(
     return {ok: false, reason: 'Add cash, properties, or cards to trade'};
   }
   for (const spaceId of offer.offerProperties) {
-    if (!canTradeSpace(state, from.id, spaceId)) {
+    if (!BOARD_SPACES[spaceId] || !canTradeSpace(state, from.id, spaceId)) {
       return {
         ok: false,
-        reason: `${BOARD_SPACES[spaceId].name} cannot be traded (sell buildings in its set first)`,
+        reason: `${BOARD_SPACES[spaceId]?.name ?? 'Property'} cannot be traded (sell buildings in its set first)`,
       };
     }
   }
   for (const spaceId of offer.requestProperties) {
-    if (!canTradeSpace(state, to.id, spaceId)) {
+    if (!BOARD_SPACES[spaceId] || !canTradeSpace(state, to.id, spaceId)) {
       return {
         ok: false,
-        reason: `${BOARD_SPACES[spaceId].name} cannot be traded (has buildings in its set)`,
+        reason: `${BOARD_SPACES[spaceId]?.name ?? 'Property'} cannot be traded (has buildings in its set)`,
       };
     }
   }

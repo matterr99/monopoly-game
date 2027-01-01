@@ -1,7 +1,8 @@
-import React, {useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {Bot, Globe, Play, Plus, Trash2, Upload, User} from 'lucide-react';
 import {DEFAULT_PLAYER_SETUP, PLAYER_COLORS, TOKEN_OPTIONS} from '../game/boardData';
 import {getLocalizedTokenLabel, getUIStrings, type Language} from '../game/i18n';
+import {loadSessionMeta, saveSessionMeta} from '../game/timeline';
 import type {GameSettings, GameTimeline, PlayerSetupConfig} from '../game/types';
 import {PWAInstallButton} from './PWAInstallButton';
 import {TokenIcon} from './TokenIcon';
@@ -12,7 +13,7 @@ interface SetupScreenProps {
   onToggleLang: () => void;
   onResumeSaved: () => void;
   onStartNewGame: (players: PlayerSetupConfig[], settings: GameSettings) => void;
-  onImportSave: (jsonText: string) => void;
+  onImportSave: (jsonText: string) => boolean;
 }
 
 export const SetupScreen: React.FC<SetupScreenProps> = ({
@@ -24,12 +25,33 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
   onImportSave,
 }) => {
   const t = getUIStrings(lang);
-  const [players, setPlayers] = useState<PlayerSetupConfig[]>(DEFAULT_PLAYER_SETUP);
-  const [startingCash, setStartingCash] = useState<number>(1500);
-  const [freeParkingJackpot, setFreeParkingJackpot] = useState<boolean>(false);
-  const [doubleGoSalary, setDoubleGoSalary] = useState<boolean>(false);
+  const [initialDraft] = useState(() => loadSessionMeta()?.setupDraft);
+  const [players, setPlayers] = useState<PlayerSetupConfig[]>(
+    initialDraft?.players && initialDraft.players.length >= 2
+      ? initialDraft.players
+      : DEFAULT_PLAYER_SETUP
+  );
+  const [startingCash, setStartingCash] = useState<number>(
+    initialDraft?.settings?.startingCash ?? 1500
+  );
+  const [freeParkingJackpot, setFreeParkingJackpot] = useState<boolean>(
+    initialDraft?.settings?.freeParkingJackpot ?? false
+  );
+  const [doubleGoSalary, setDoubleGoSalary] = useState<boolean>(
+    initialDraft?.settings?.doubleGoSalary ?? false
+  );
   const [importError, setImportError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  // Persist setup roster draft automatically to localStorage
+  useEffect(() => {
+    saveSessionMeta({
+      setupDraft: {
+        players,
+        settings: {startingCash, freeParkingJackpot, doubleGoSalary},
+      },
+    });
+  }, [players, startingCash, freeParkingJackpot, doubleGoSalary]);
 
   const addPlayer = () => {
     if (players.length >= 6) return;
@@ -78,8 +100,8 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
         setImportError(t.emptyFileError);
         return;
       }
-      setImportError(null);
-      onImportSave(text);
+      const ok = onImportSave(text);
+      setImportError(ok ? null : t.toastInvalidSave);
     };
     reader.readAsText(file);
     e.target.value = '';

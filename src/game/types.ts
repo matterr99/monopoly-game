@@ -174,6 +174,7 @@ export interface GameState {
 
 export type SoundCue =
   | 'dice'
+  | 'step'
   | 'buy'
   | 'rent'
   | 'card'
@@ -188,6 +189,7 @@ export interface EngineResult {
   state: GameState;
   label: string;
   sound?: SoundCue;
+  rolledDice?: boolean;
 }
 
 export interface HistoryEntry {

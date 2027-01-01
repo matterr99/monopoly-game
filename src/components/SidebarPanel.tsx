@@ -27,6 +27,7 @@ interface SidebarPanelProps {
   timeline: GameTimeline;
   state: GameState;
   lang: Language;
+  isAnimating: boolean;
   onSelectSpace: (spaceId: number) => void;
   onBuild: (spaceId: number) => void;
   onSellBuilding: (playerId: string, spaceId: number) => void;
@@ -35,7 +36,7 @@ interface SidebarPanelProps {
   onOpenTrade: () => void;
   onJumpToHistory: (index: number) => void;
   onExportSave: () => void;
-  onImportSave: (jsonText: string) => void;
+  onImportSave: (jsonText: string) => boolean;
   onReturnToSetup: () => void;
 }
 
@@ -45,6 +46,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
   timeline,
   state,
   lang,
+  isAnimating,
   onSelectSpace,
   onBuild,
   onSellBuilding,
@@ -59,8 +61,12 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
   const t = getUIStrings(lang);
   const [activeTab, setActiveTab] = useState<TabId>('portfolio');
   const [inspectedPlayerId, setInspectedPlayerId] = useState<string | null>(null);
-  const [importMessage, setImportMessage] = useState<string | null>(null);
+  const [importStatus, setImportStatus] = useState<{ok: boolean; text: string} | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    setInspectedPlayerId(null);
+  }, [state.currentPlayerIndex]);
 
   const currentPlayer = getCurrentPlayer(state);
   const activeActorId =
@@ -71,6 +77,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
       : activeActorId;
   const viewedPlayer = getPlayerById(state, viewedPlayerId) ?? currentPlayer;
   const isControllable =
+    !isAnimating &&
     viewedPlayer.id === activeActorId &&
     !viewedPlayer.isBot &&
     (state.phase === 'PRE_ROLL' ||
@@ -78,6 +85,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
       state.phase === 'DEBT_RESOLUTION');
 
   const canProposeTrade =
+    !isAnimating &&
     !currentPlayer.isBot &&
     (state.phase === 'PRE_ROLL' || state.phase === 'POST_ROLL') &&
     state.players.filter((p) => !p.bankrupt).length >= 2;
@@ -90,10 +98,15 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       const text = typeof reader.result === 'string' ? reader.result : '';
-      if (text) {
-        onImportSave(text);
-        setImportMessage(t.importSaveImported);
+      if (!text) {
+        setImportStatus({ok: false, text: t.emptyFileError});
+        return;
       }
+      const ok = onImportSave(text);
+      setImportStatus({
+        ok,
+        text: ok ? t.importSaveImported : t.toastInvalidSave,
+      });
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -437,8 +450,14 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                 {t.importSaveJson}
               </button>
 
-              {importMessage && (
-                <p className="text-xs font-medium text-[#1E7A46] text-center">{importMessage}</p>
+              {importStatus && (
+                <p
+                  className={`text-xs font-medium text-center ${
+                    importStatus.ok ? 'text-[#1E7A46]' : 'text-[#B91C1C]'
+                  }`}
+                >
+                  {importStatus.text}
+                </p>
               )}
 
               <PWAInstallButton variant="panel" lang={lang} />

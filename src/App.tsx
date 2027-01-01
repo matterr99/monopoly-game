@@ -1,5 +1,5 @@
-import {useCallback, useEffect, useState} from 'react';
-import {BookOpen, Globe, Redo2, Undo2, Volume2, VolumeX} from 'lucide-react';
+import {useCallback, useEffect, useRef, useState} from 'react';
+import {BookOpen, Globe, Redo2, RotateCcw, Undo2, Volume2, VolumeX} from 'lucide-react';
 import {MonopolyBoard} from './components/MonopolyBoard';
 import {OfflineBanner, PWAInstallButton} from './components/PWAInstallButton';
 import {RulesModal} from './components/RulesModal';
@@ -7,6 +7,7 @@ import {SetupScreen} from './components/SetupScreen';
 import {SidebarPanel} from './components/SidebarPanel';
 import {TitleDeedModal} from './components/TitleDeedModal';
 import {TradeModal} from './components/TradeModal';
+import {getMovementPath} from './game/boardData';
 import {evaluateBotTrade, executeNextBotStep, isBotActionPending} from './game/botAI';
 import {
   applyActiveCardAction,
@@ -43,34 +44,109 @@ import {
   forwardTimeline,
   getCurrentState,
   jumpToTimelineIndex,
+  loadSessionMeta,
   loadTimelineFromStorage,
   parseImportedTimeline,
   pushTimelineState,
+  saveSessionMeta,
   saveTimelineToStorage,
   undoTimeline,
 } from './game/timeline';
 import type {
   EngineResult,
   GameSettings,
+  GameState,
   GameTimeline,
   PlayerSetupConfig,
   TradeOffer,
 } from './game/types';
 
+function extractPositions(state: GameState | null): Record<string, number> {
+  if (!state) return {};
+  const map: Record<string, number> = {};
+  for (const p of state.players) {
+    map[p.id] = p.position;
+  }
+  return map;
+}
+
 export default function App() {
-  const [savedOnBoot] = useState<GameTimeline | null>(() => loadTimelineFromStorage());
-  const [timeline, setTimeline] = useState<GameTimeline | null>(savedOnBoot);
+  const [bootData] = useState(() => {
+    const savedTimeline = loadTimelineFromStorage();
+    const savedMeta = loadSessionMeta();
+    const shouldAutoResume = Boolean(savedTimeline && savedMeta?.view === 'PLAYING');
+    return {
+      savedTimeline,
+      initialView: (shouldAutoResume ? 'PLAYING' : 'SETUP') as 'SETUP' | 'PLAYING',
+      initialSound: savedMeta?.soundEnabled ?? true,
+      restoredOnBoot: shouldAutoResume,
+    };
+  });
+
+  const [timeline, setTimeline] = useState<GameTimeline | null>(bootData.savedTimeline);
   const [lang, setLang] = useState<Language>(() => loadSavedLanguage());
-  const [view, setView] = useState<'SETUP' | 'PLAYING'>('SETUP');
+  const [view, setView] = useState<'SETUP' | 'PLAYING'>(bootData.initialView);
   const [botPaused, setBotPaused] = useState<boolean>(false);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(bootData.initialSound);
   const [rollKey, setRollKey] = useState<number>(0);
+  const [isDiceRolling, setIsDiceRolling] = useState<boolean>(false);
+  const [visualPositions, setVisualPositions] = useState<Record<string, number>>(() =>
+    extractPositions(bootData.savedTimeline ? getCurrentState(bootData.savedTimeline) : null)
+  );
+  const [movingPlayerId, setMovingPlayerId] = useState<string | null>(null);
+  const [hopTick, setHopTick] = useState<number>(0);
+  const [trailSpaceIds, setTrailSpaceIds] = useState<number[]>([]);
+
   const [selectedSpaceId, setSelectedSpaceId] = useState<number | null>(null);
   const [showTradeModal, setShowTradeModal] = useState<boolean>(false);
   const [showRulesModal, setShowRulesModal] = useState<boolean>(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  const animTimersRef = useRef<number[]>([]);
+  const timelineRef = useRef<GameTimeline | null>(timeline);
+  const viewRef = useRef<'SETUP' | 'PLAYING'>(view);
+  const soundRef = useRef<boolean>(soundEnabled);
+
+  timelineRef.current = timeline;
+  viewRef.current = view;
+  soundRef.current = soundEnabled;
+
   const t = getUIStrings(lang);
+
+  const showToast = useCallback((message: string) => {
+    setToast(message);
+  }, []);
+
+  // Notify player gently when a previous match was auto-restored after refresh/reopen
+  useEffect(() => {
+    if (bootData.restoredOnBoot) {
+      showToast(t.toastRestored);
+    }
+    // Run only once on boot
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const cancelAnimations = useCallback((snapToState?: GameState | null) => {
+    for (const id of animTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    animTimersRef.current = [];
+    setIsDiceRolling(false);
+    setMovingPlayerId(null);
+    setTrailSpaceIds([]);
+    if (snapToState) {
+      setVisualPositions(extractPositions(snapToState));
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (const id of animTimersRef.current) {
+        window.clearTimeout(id);
+      }
+      animTimersRef.current = [];
+    };
+  }, []);
 
   const toggleLang = useCallback(() => {
     setLang((prev) => {
@@ -84,89 +160,201 @@ export default function App() {
     document.documentElement.lang = lang;
   }, [lang]);
 
-  const showToast = useCallback((message: string) => {
-    setToast(message);
-  }, []);
-
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 2800);
+    const timer = window.setTimeout(() => setToast(null), 3000);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Persist timeline automatically whenever it updates
+  // Persist timeline & session metadata automatically whenever they change
   useEffect(() => {
     if (timeline) {
       saveTimelineToStorage(timeline);
     }
   }, [timeline]);
 
+  useEffect(() => {
+    saveSessionMeta({view, soundEnabled});
+  }, [view, soundEnabled]);
+
+  // Guarantee flush to localStorage on refresh, tab close, or iPad app-switch
+  useEffect(() => {
+    const flushNow = () => {
+      if (timelineRef.current) {
+        saveTimelineToStorage(timelineRef.current);
+      }
+      saveSessionMeta({view: viewRef.current, soundEnabled: soundRef.current});
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushNow();
+      }
+    };
+    window.addEventListener('beforeunload', flushNow);
+    window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('beforeunload', flushNow);
+      window.removeEventListener('pagehide', flushNow);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
+
   const currentState = timeline ? getCurrentState(timeline) : null;
   const botTurnNow = currentState ? isBotActionPending(currentState) : false;
+  const isAnimating = isDiceRolling || movingPlayerId !== null;
 
   const commitResult = useCallback(
-    (result: EngineResult, fromHuman = true) => {
-      setTimeline((prev) => {
-        if (!prev) return prev;
-        const prevState = getCurrentState(prev);
-        if (result.state === prevState) return prev;
-        return pushTimelineState(prev, result.state, result.label);
-      });
+    (result: EngineResult, fromHuman = true, triggerDiceRollAnim = false) => {
+      const prevTl = timelineRef.current;
+      if (!prevTl) return;
+      const prevState = getCurrentState(prevTl);
+      if (result.state === prevState) return;
+
+      // Save immediately to state & localStorage so refreshing mid-animation never loses the turn
+      const nextTl = pushTimelineState(prevTl, result.state, result.label);
+      setTimeline(nextTl);
+      saveTimelineToStorage(nextTl);
       if (fromHuman) {
         setBotPaused(false);
       }
-      if (result.sound === 'dice') {
-        setRollKey((k) => k + 1);
+
+      // Detect if a dice roll occurred via explicit engine flag
+      const didRollDice = Boolean(triggerDiceRollAnim || result.rolledDice);
+
+      let movedPlayer: {id: string; from: number; to: number; sentToJail: boolean} | null = null;
+      for (const nextP of result.state.players) {
+        const prevP = prevState.players.find((p) => p.id === nextP.id);
+        if (prevP && prevP.position !== nextP.position) {
+          movedPlayer = {
+            id: nextP.id,
+            from: prevP.position,
+            to: nextP.position,
+            sentToJail: !prevP.inJail && nextP.inJail && nextP.position === 10,
+          };
+          break;
+        }
       }
-      playGameSound(result.sound, soundEnabled);
+
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      cancelAnimations();
+
+      if (prefersReduced || (!didRollDice && !movedPlayer)) {
+        setVisualPositions(extractPositions(result.state));
+        if (didRollDice) setRollKey((k) => k + 1);
+        playGameSound(result.sound, soundRef.current);
+        return;
+      }
+
+      // Keep pieces at previous positions while dice tumble!
+      setVisualPositions(extractPositions(prevState));
+
+      const diceDelay = didRollDice ? 420 : 0;
+      if (didRollDice) {
+        setRollKey((k) => k + 1);
+        setIsDiceRolling(true);
+        playGameSound('dice', soundRef.current);
+      }
+
+      const startMoveTimer = window.setTimeout(() => {
+        setIsDiceRolling(false);
+
+        if (!movedPlayer) {
+          setVisualPositions(extractPositions(result.state));
+          if (result.sound && result.sound !== 'dice') {
+            playGameSound(result.sound, soundRef.current);
+          }
+          return;
+        }
+
+        const path = getMovementPath(movedPlayer.from, movedPlayer.to, movedPlayer.sentToJail);
+        if (path.length === 0) {
+          setVisualPositions(extractPositions(result.state));
+          if (result.sound && result.sound !== 'dice') {
+            playGameSound(result.sound, soundRef.current);
+          }
+          return;
+        }
+
+        const stepMs =
+          path.length <= 12 ? 145 : Math.max(55, Math.floor(1050 / path.length));
+
+        setMovingPlayerId(movedPlayer.id);
+        setTrailSpaceIds([movedPlayer.from]);
+
+        path.forEach((spaceId, stepIdx) => {
+          const hopTimer = window.setTimeout(() => {
+            setVisualPositions((prev) => ({...prev, [movedPlayer!.id]: spaceId}));
+            setHopTick((tick) => tick + 1);
+            setTrailSpaceIds((prev) => [...prev.slice(-3), spaceId]);
+            playGameSound('step', soundRef.current);
+          }, (stepIdx + 1) * stepMs);
+          animTimersRef.current.push(hopTimer);
+        });
+
+        const finishTimer = window.setTimeout(() => {
+          setMovingPlayerId(null);
+          setTrailSpaceIds([]);
+          setVisualPositions(extractPositions(result.state));
+          if (result.sound && result.sound !== 'dice') {
+            playGameSound(result.sound, soundRef.current);
+          }
+        }, (path.length + 1) * stepMs + 60);
+        animTimersRef.current.push(finishTimer);
+      }, diceDelay);
+
+      animTimersRef.current.push(startMoveTimer);
     },
-    [soundEnabled]
+    [cancelAnimations]
   );
 
-  // Undo & Forward handlers
+  // Undo & Forward handlers (immediately cancel animations & snap pieces cleanly)
   const handleUndo = useCallback(() => {
-    setTimeline((prev) => {
-      if (!prev || !canUndo(prev)) return prev;
-      const next = undoTimeline(prev);
-      const nextState = getCurrentState(next);
-      if (isBotActionPending(nextState)) {
-        setBotPaused(true);
-      }
-      return next;
-    });
+    const prev = timelineRef.current;
+    if (!prev || !canUndo(prev)) return;
+    const next = undoTimeline(prev);
+    const nextState = getCurrentState(next);
+    cancelAnimations(nextState);
+    setTimeline(next);
+    if (isBotActionPending(nextState)) {
+      setBotPaused(true);
+    }
     setShowTradeModal(false);
-    playGameSound('undo', soundEnabled);
-  }, [soundEnabled]);
+    playGameSound('undo', soundRef.current);
+  }, [cancelAnimations]);
 
   const handleForward = useCallback(() => {
-    setTimeline((prev) => {
-      if (!prev || !canForward(prev)) return prev;
-      const next = forwardTimeline(prev);
-      const nextState = getCurrentState(next);
-      if (isBotActionPending(nextState)) {
-        setBotPaused(true);
-      }
-      return next;
-    });
+    const prev = timelineRef.current;
+    if (!prev || !canForward(prev)) return;
+    const next = forwardTimeline(prev);
+    const nextState = getCurrentState(next);
+    cancelAnimations(nextState);
+    setTimeline(next);
+    if (isBotActionPending(nextState)) {
+      setBotPaused(true);
+    }
     setShowTradeModal(false);
-    playGameSound('undo', soundEnabled);
-  }, [soundEnabled]);
+    playGameSound('undo', soundRef.current);
+  }, [cancelAnimations]);
 
   const handleJumpToHistory = useCallback(
     (index: number) => {
-      setTimeline((prev) => {
-        if (!prev) return prev;
-        const next = jumpToTimelineIndex(prev, index);
-        const nextState = getCurrentState(next);
-        if (isBotActionPending(nextState)) {
-          setBotPaused(true);
-        }
-        return next;
-      });
+      const prev = timelineRef.current;
+      if (!prev) return;
+      const next = jumpToTimelineIndex(prev, index);
+      const nextState = getCurrentState(next);
+      cancelAnimations(nextState);
+      setTimeline(next);
+      if (isBotActionPending(nextState)) {
+        setBotPaused(true);
+      }
       setShowTradeModal(false);
-      playGameSound('undo', soundEnabled);
+      playGameSound('undo', soundRef.current);
     },
-    [soundEnabled]
+    [cancelAnimations]
   );
 
   // Keyboard shortcuts for Undo (Ctrl/Cmd+Z) and Forward (Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z)
@@ -192,13 +380,13 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [view, handleUndo, handleForward]);
 
-  // CPU Bot auto-play timer (pauses automatically when user steps through history onto a bot turn)
+  // CPU Bot auto-play timer (waits until dice & piece animations finish cleanly)
   useEffect(() => {
-    if (view !== 'PLAYING' || !currentState || botPaused || !botTurnNow) {
+    if (view !== 'PLAYING' || !currentState || botPaused || !botTurnNow || isAnimating) {
       return;
     }
     const delay =
-      currentState.phase === 'AUCTION' || currentState.phase === 'DEBT_RESOLUTION' ? 420 : 580;
+      currentState.phase === 'AUCTION' || currentState.phase === 'DEBT_RESOLUTION' ? 420 : 560;
     const timer = window.setTimeout(() => {
       const res = executeNextBotStep(currentState);
       if (res) {
@@ -207,13 +395,15 @@ export default function App() {
     }, delay);
 
     return () => window.clearTimeout(timer);
-  }, [view, currentState, botPaused, botTurnNow, commitResult]);
+  }, [view, currentState, botPaused, botTurnNow, isAnimating, commitResult]);
 
   // Match setup / save handlers
   const handleStartNewGame = (players: PlayerSetupConfig[], settings: GameSettings) => {
     const initial = createInitialGameState(players, settings);
     const nextTimeline = createTimeline(initial, 'Game started');
+    cancelAnimations(initial);
     setTimeline(nextTimeline);
+    saveTimelineToStorage(nextTimeline);
     setBotPaused(false);
     setSelectedSpaceId(null);
     setShowTradeModal(false);
@@ -224,6 +414,7 @@ export default function App() {
   const handleResumeSaved = () => {
     if (!timeline) return;
     const state = getCurrentState(timeline);
+    cancelAnimations(state);
     setBotPaused(isBotActionPending(state));
     setView('PLAYING');
   };
@@ -242,19 +433,22 @@ export default function App() {
     showToast(t.toastExported);
   };
 
-  const handleImportSave = (jsonText: string) => {
+  const handleImportSave = (jsonText: string): boolean => {
     const parsed = parseImportedTimeline(jsonText);
     if (!parsed) {
       showToast(t.toastInvalidSave);
-      return;
+      return false;
     }
-    setTimeline(parsed);
     const importedState = getCurrentState(parsed);
+    cancelAnimations(importedState);
+    setTimeline(parsed);
+    saveTimelineToStorage(parsed);
     setBotPaused(isBotActionPending(importedState));
     setSelectedSpaceId(null);
     setShowTradeModal(false);
     setView('PLAYING');
     showToast(t.toastLoaded);
+    return true;
   };
 
   const handleSubmitTrade = (offer: TradeOffer) => {
@@ -298,7 +492,10 @@ export default function App() {
           {/* Zone 1: Brand wordmark */}
           <button
             type="button"
-            onClick={() => setView('SETUP')}
+            onClick={() => {
+              cancelAnimations(currentState);
+              setView('SETUP');
+            }}
             className="min-h-[44px] flex items-center font-display text-lg font-bold tracking-tight text-[#FAFBF7] hover:text-[#C9963B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             {t.brand}
@@ -311,14 +508,15 @@ export default function App() {
                 type="button"
                 disabled={!undoAvailable}
                 title={`${undoLabel} (Ctrl/Cmd+Z)`}
+                aria-label={t.undo}
                 onClick={handleUndo}
-                className="inline-flex items-center gap-1.5 min-h-[42px] px-3 py-1.5 rounded text-xs font-semibold text-[#FAFBF7] hover:bg-white/12 active:scale-[0.97] disabled:opacity-35 disabled:cursor-not-allowed transition-all whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-2.5 sm:px-3 py-1.5 rounded text-xs font-semibold text-[#FAFBF7] hover:bg-white/12 active:scale-[0.97] disabled:opacity-35 disabled:cursor-not-allowed transition-all whitespace-nowrap cursor-pointer"
               >
                 <Undo2 className="w-4 h-4" />
-                <span className="hidden xs:inline sm:inline">{t.undo}</span>
+                <span className="hidden sm:inline">{t.undo}</span>
               </button>
 
-              <span className="px-2 text-[11px] font-num text-[#FAFBF7]/75 whitespace-nowrap select-none">
+              <span className="px-1.5 sm:px-2 text-[11px] font-num text-[#FAFBF7]/75 whitespace-nowrap select-none">
                 {timeline.cursor + 1} / {timeline.entries.length}
               </span>
 
@@ -326,10 +524,11 @@ export default function App() {
                 type="button"
                 disabled={!forwardAvailable}
                 title={`${forwardLabel} (Ctrl/Cmd+Y)`}
+                aria-label={t.forward}
                 onClick={handleForward}
-                className="inline-flex items-center gap-1.5 min-h-[42px] px-3 py-1.5 rounded text-xs font-semibold text-[#FAFBF7] hover:bg-white/12 active:scale-[0.97] disabled:opacity-35 disabled:cursor-not-allowed transition-all whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-2.5 sm:px-3 py-1.5 rounded text-xs font-semibold text-[#FAFBF7] hover:bg-white/12 active:scale-[0.97] disabled:opacity-35 disabled:cursor-not-allowed transition-all whitespace-nowrap cursor-pointer"
               >
-                <span className="hidden xs:inline sm:inline">{t.forward}</span>
+                <span className="hidden sm:inline">{t.forward}</span>
                 <Redo2 className="w-4 h-4" />
               </button>
             </div>
@@ -344,7 +543,10 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setView('SETUP')}
+                onClick={() => {
+                  cancelAnimations(currentState);
+                  setView('SETUP');
+                }}
                 className="min-h-[44px] px-2 hover:text-[#FAFBF7] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {t.newGame}
@@ -352,13 +554,13 @@ export default function App() {
             </nav>
           </div>
 
-          {/* Zone 3: Español/English Toggle, Rules (touch compact), Sound, Install */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Zone 3: Español/English Toggle, Compact Rules/New Game on small tablets, Sound, Install */}
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={toggleLang}
               aria-label={t.switchLanguageAria}
-              className="inline-flex items-center gap-1.5 min-h-[44px] px-3 py-2 rounded-md border border-[#C9963B]/70 bg-[#11382B] text-xs font-semibold text-[#FAFBF7] hover:bg-[#194c3b] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 min-h-[44px] px-2.5 sm:px-3 py-2 rounded-md border border-[#C9963B]/70 bg-[#11382B] text-xs font-semibold text-[#FAFBF7] hover:bg-[#194c3b] active:scale-[0.98] transition-all whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Globe className="w-4 h-4 text-[#C9963B]" />
               <span>{t.switchLanguageLabel}</span>
@@ -372,6 +574,19 @@ export default function App() {
               className="md:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-md text-[#FAFBF7]/85 hover:bg-white/10 transition-colors cursor-pointer"
             >
               <BookOpen className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                cancelAnimations(currentState);
+                setView('SETUP');
+              }}
+              aria-label={t.newGame}
+              title={t.newGame}
+              className="md:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-md text-[#FAFBF7]/85 hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
             </button>
 
             <button
@@ -397,15 +612,17 @@ export default function App() {
           <MonopolyBoard
             state={currentState}
             rollKey={rollKey}
+            isDiceRolling={isDiceRolling}
+            visualPositions={visualPositions}
+            movingPlayerId={movingPlayerId}
+            hopTick={hopTick}
+            trailSpaceIds={trailSpaceIds}
             lang={lang}
             isBotTurn={botTurnNow}
             botPaused={botPaused}
             canStepForward={forwardAvailable}
             onSelectSpace={(id) => setSelectedSpaceId(id)}
-            onRollDice={() => {
-              setRollKey((k) => k + 1);
-              commitResult(rollDiceAction(currentState));
-            }}
+            onRollDice={() => commitResult(rollDiceAction(currentState), true, true)}
             onPayJailFine={() => commitResult(payJailFineAction(currentState))}
             onUseJailCard={() => commitResult(useJailCardAction(currentState))}
             onBuyProperty={() => commitResult(buyPendingPropertyAction(currentState))}
@@ -420,7 +637,10 @@ export default function App() {
             onOpenTrade={() => setShowTradeModal(true)}
             onResumeBot={() => setBotPaused(false)}
             onStepForward={handleForward}
-            onPlayAgain={() => setView('SETUP')}
+            onPlayAgain={() => {
+              cancelAnimations(currentState);
+              setView('SETUP');
+            }}
           />
         </div>
 
@@ -428,6 +648,7 @@ export default function App() {
           timeline={timeline}
           state={currentState}
           lang={lang}
+          isAnimating={isAnimating}
           onSelectSpace={(id) => setSelectedSpaceId(id)}
           onBuild={(spaceId) => commitResult(buildOnSpaceAction(currentState, spaceId))}
           onSellBuilding={(playerId, spaceId) =>
@@ -441,7 +662,10 @@ export default function App() {
           onJumpToHistory={handleJumpToHistory}
           onExportSave={handleExportSave}
           onImportSave={handleImportSave}
-          onReturnToSetup={() => setView('SETUP')}
+          onReturnToSetup={() => {
+            cancelAnimations(currentState);
+            setView('SETUP');
+          }}
         />
       </main>
 
@@ -450,6 +674,7 @@ export default function App() {
         state={currentState}
         spaceId={selectedSpaceId}
         lang={lang}
+        isAnimating={isAnimating}
         onClose={() => setSelectedSpaceId(null)}
         onBuild={(spaceId) => commitResult(buildOnSpaceAction(currentState, spaceId))}
         onSellBuilding={(playerId, spaceId) =>

@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {Download, X} from 'lucide-react';
 import {getUIStrings, type Language} from '../game/i18n';
 import {useOnlineStatus, usePWAInstall} from '../hooks/usePWA';
@@ -15,6 +15,15 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const t = getUIStrings(lang);
+
+  useEffect(() => {
+    if (!showIOSGuide) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowIOSGuide(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showIOSGuide]);
 
   if (isInstalled) return null;
 
@@ -53,6 +62,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 
         {showIOSGuide && (
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.iosGuideTitle}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
             onClick={() => setShowIOSGuide(false)}
           >
